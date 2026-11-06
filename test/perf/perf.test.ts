@@ -1,10 +1,12 @@
 
 import { test } from "vitest";
+// @ts-ignore
 import { cliMain, fileMissing, libMain, measurePerf } from "./perf.js";
 
 const TEST_TIMEOUT_MS = 25000;
 
 test.skipIf(fileMissing)("Performance Check", async () => {
+  // @ts-ignore
   await import("./perf.js");
 }, TEST_TIMEOUT_MS);
 

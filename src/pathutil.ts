@@ -168,4 +168,50 @@ export class PathUtils {
   static isDirPath(path: FilePath | DirPath): path is DirPath {
     return path.kind === "dir";
   }
+  static compareFileExt(ext: string, tobe: string): boolean {
+    return ext.toLowerCase() === tobe.toLowerCase();
+  }
 }
+
+
+export class PathResolver {
+
+  #inputDir = DirPath.new(process.cwd());
+  #outputDir = DirPath.new(process.cwd());
+  constructor() {}
+
+  get inputDir(): DirPath { return this.#inputDir; }
+  get outputDir(): DirPath { return this.#outputDir; }
+
+  configureForSingle() {
+    this.#inputDir = DirPath.new(process.cwd());
+    this.#outputDir = DirPath.new(process.cwd());
+  }
+
+  configure(input: DirPath, output: DirPath) {
+    this.#inputDir = input;
+    this.#outputDir = output;
+  }
+
+  relativeFromInput(path: string): FilePath {
+    if (path.startsWith("@/")) {
+      return FilePath.new(path.substring(2), this.#inputDir);
+    } else {
+      return FilePath.new(path, this.#inputDir);
+    }
+  }
+
+  relativeFromOutput(path: string): FilePath {
+    if (path.startsWith("@/")) {
+      return FilePath.new(path.substring(2), this.#outputDir);
+    } else {
+      return FilePath.new(path, this.#outputDir);
+    }
+  }
+
+  /** Get default output path. (Valid only for single mode) */
+  static defaultOutput(input: string): string {
+    return path.basename(input, path.extname(input)) + ".html";
+  }
+}
+

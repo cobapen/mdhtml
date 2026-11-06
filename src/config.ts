@@ -3,7 +3,7 @@ import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { MdHtmlError, Options as MdHtmlOptions } from "./mdhtml.js";
 
-const confkeys: Record<keyof JsonConfig, string> = {
+const confkeys: Record<keyof FileConfig, string> = {
   input: "input",
   output: "output",
   template: "template",
@@ -16,7 +16,7 @@ const confkeys: Record<keyof JsonConfig, string> = {
   ignore: "ignore",
 };
 
-export interface CliConfig {
+export interface CliOptions {
   output?: string,
   template?: string,
   watch?: boolean,
@@ -28,11 +28,11 @@ export interface CliConfig {
   ignore?: string[],
 };
 
-export interface JsonConfig extends CliConfig {
+export interface FileConfig extends CliOptions {
   input?: string,
 }
 
-export async function loadConfigFile(file: string): Promise<JsonConfig> {
+export async function loadConfigFile(file: string): Promise<FileConfig> {
   const configPath = path.resolve(process.cwd(), file);
   let text: string;
   try {
@@ -101,8 +101,8 @@ export async function loadConfigFile(file: string): Promise<JsonConfig> {
   };
 }
 
-export function mergeOptions(config: JsonConfig, options: Record<string, unknown>): JsonConfig {
-  const merged: JsonConfig = { ...config, ...options };
+export function mergeOptions(config: FileConfig, options: Record<string, unknown>): FileConfig {
+  const merged: FileConfig = { ...config, ...options };
 
   // Merge array additively.
   const cfgIgnore = config.ignore ?? [];
@@ -112,7 +112,7 @@ export function mergeOptions(config: JsonConfig, options: Record<string, unknown
   return merged;
 }
 
-export function intoConvOptions(config: JsonConfig) : Partial<MdHtmlOptions> {
+export function intoConvOptions(config: FileConfig) : Partial<MdHtmlOptions> {
   return {
     quiet: config.quiet,
     clean: config.clean,

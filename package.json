@@ -28,7 +28,7 @@
     "RELEASE.md"
   ],
   "scripts": {
-    "build": "tsc && node scripts/bundle.js",
+    "build": "tsc -p tsconfig.build.json && node scripts/bundle.js",
     "build:dev": "tsc -p tsconfig.dev.json",
     "build:doc": "node lib/index.js docs --math css/math.css --clean --output public --template docs/_template.html",
     "watch:doc": "node lib/index.js docs --math css/math.css --clean --output public --template docs/_template.html -w",
@@ -43,21 +43,21 @@
     "node": ">=20.11.0 <21 || >=21.2.0"
   },
   "dependencies": {
-    "@cobapen/markdown": "^0.8.2",
-    "chokidar": "^5.0.0",
-    "commander": "^14.0.3",
-    "minimatch": "^10.2.4",
-    "mustache": "^4.2.0",
-    "yaml": "^2.8.2"
+    "@cobapen/markdown": "^0.8.3",
+    "chokidar": "^6.0.0",
+    "commander": "^15.0.0",
+    "handlebars": "^4.7.10",
+    "minimatch": "^11.0.4",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@cobapen/eslint-config": "^0.5.1",
-    "@types/mustache": "^4.2.6",
-    "@types/node": "^25.3.5",
-    "@vitest/coverage-v8": "^4.0.18",
-    "eslint": "^9.39.2",
-    "memfs": "^4.56.11",
-    "typescript": "^5.9.3",
-    "vitest": "^4.0.18"
+    "@types/node": "^26.6.6",
+    "@vitest/coverage-v8": "^5.1.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.14.0",
+    "memfs": "4.70.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.0"
   }
 }

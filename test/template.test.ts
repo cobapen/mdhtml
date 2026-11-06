@@ -2,12 +2,20 @@ import fs from "node:fs/promises";
 import { vol } from "memfs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { TemplateProvider } from "../src/template.js";
+import { HtmlTemplate, TemplateProvider } from "../src/template.js";
 
 vi.mock("node:fs", () => vi.importActual("./_mocks/fs.cjs"));
 vi.mock("node:fs/promises", () => vi.importActual("./_mocks/fs/promises.cjs"));
 
-describe.sequential("template", () => {
+describe("HtmlTemplate", () => {
+  it("extracts variable", () => {
+    const template = "{{a}} {{b}} {{c def}} {{#if true}} {{d}} {{else}} {{e}} {{/if}}";
+    const tmpl = new HtmlTemplate(template);
+    expect(tmpl.varsList.map(v => v.name)).toEqual(["a", "b", "c", "d", "e"]);
+  });
+});
+
+describe("TemplateProvider", { concurrent: false }, () => {
 
   beforeEach(async () => {
     vol.reset();

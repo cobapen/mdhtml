@@ -1,19 +1,19 @@
 import path from "node:path";
 import { CMarkdown } from "@cobapen/markdown";
 import { describe, expect, it } from "vitest";
-import { MdHtmlRenderer, PathProvider } from "../src/mdhtml.js";
-import { DirPath, FilePath } from "../src/pathutil.js";
+import { MdHtmlRenderer } from "../src/mdhtml.js";
+import { DirPath, FilePath, PathResolver } from "../src/pathutil.js";
 
-describe("PathProvider", () => {
+describe("PathResolver", () => {
   
   const inputDir = "input";
   const outputDir = "output";
   const _token = {} as any;
 
-  // PathProvider here is configured as:
+  // PathResolver here is configured as:
   // input:  $cwd/input
   // output: $cwd/output
-  const provider = new PathProvider();
+  const provider = new PathResolver();
   const inDir = DirPath.new(inputDir);
   const outDir = DirPath.new(outputDir);
   provider.configure(inDir, outDir);
@@ -25,7 +25,7 @@ describe("PathProvider", () => {
     });
 
     it("should set to current working directory for single file mode", () => {
-      const provider = new PathProvider();
+      const provider = new PathResolver();
       provider.configureForSingle();
 
       const cwd = path.resolve(process.cwd());
@@ -68,13 +68,13 @@ describe("PathProvider", () => {
   describe("defaultOutput", () => {
     it("should return default html filename for single markdown file", () => {
       const filePath = path.join(inputDir, "README.md");
-      const result = PathProvider.defaultOutput(filePath);
+      const result = PathResolver.defaultOutput(filePath);
       expect(result).toBe("README.html");
     });
 
     it("should handle different markdown file names", () => {
       const filePath = path.join(inputDir, "docs", "guide.md");
-      const result = PathProvider.defaultOutput(filePath);
+      const result = PathResolver.defaultOutput(filePath);
       expect(result).toBe("guide.html");
     });
   });
@@ -84,7 +84,7 @@ describe("MdHtmlRenderer", () => {
   const inputDir = "input";
   const outputDir = "output";
 
-  const provider = new PathProvider();
+  const provider = new PathResolver();
   const inDir = DirPath.new(inputDir);
   const outDir = DirPath.new(outputDir);
   provider.configure(inDir, outDir);

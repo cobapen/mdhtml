@@ -2,10 +2,9 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import { join, resolve } from "node:path";
 import chokidar from "chokidar";
-import { vol, Volume } from "memfs";
+import { DirectoryJSON, vol, Volume } from "memfs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MdHtmlConverter, Options } from "../../src/mdhtml.js";
-import vfs from "../vfs.js";
 
 vi.mock("node:fs", () => vi.importActual("../_mocks/fs.cjs"));
 vi.mock("node:fs/promises", () => vi.importActual("../_mocks/fs/promises.cjs"));
@@ -26,18 +25,21 @@ const fpath = {
   output_xxx: "output.xxx",
 };
 
-describe.sequential("Conversion Tests", () => {
+describe("Conversion Tests", { concurrent: false }, () => {
   beforeEach(async () => {
     vol.reset();
-    // node:process is not mocked, so currentDir initially not exist in memfs.
 
-    await vfs.writeFile(fpath.file_md, "This is file");
-    await vfs.writeFile(fpath.template_html, "{{{content}}}");
-    await vfs.writeFile(fpath.abs_file_md, "abyss");
-    await vfs.writeFile(fpath.abs_template_html, "abs:{{{content}}}");
-    await vfs.writeFile(join(fpath.input_dir, fpath.file_md), "Hello World!");
-    await vfs.writeFile(join(fpath.input_dir, fpath.test_md), "This is test");
-    // await vfs.writeFile(fpath.child_dir + "/" + fpath.file_md, "Child file");
+    const structure = {
+      [fpath.file_md]: "This is file",
+      [fpath.template_html]: "{{{content}}}",
+      [fpath.abs_file_md]: "abyss",
+      [fpath.abs_template_html]: "abs:{{{content}}}",
+      [join(fpath.input_dir, fpath.file_md)]: "Hello World!",
+      [join(fpath.input_dir, fpath.test_md)]: "This is test",
+    } satisfies DirectoryJSON;
+
+    // node:process is not mocked, so currentDir initially not exist in memfs.
+    vol.fromJSON(structure, process.cwd());
 
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -55,7 +57,7 @@ describe.sequential("Conversion Tests", () => {
     verify: Verifier[],
   };
 
-  function expectVolume(cb: ValidateFn<Volume>): Verifier {
+  function _expectVolume(cb: ValidateFn<Volume>): Verifier {
     return () => cb(vol);
   }
 

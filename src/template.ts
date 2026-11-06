@@ -1,35 +1,62 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import mustache from "mustache";
+import Handlebars from "handlebars";
 import { defaultTemplate } from "./templates/default.js";
 import { plainTemplate } from "./templates/plain.js";
 
 
-export type TemplateVars = {
+export interface TemplateVars {
+  [key: string]: unknown;
   title: string,
   date: Date,
-  mathcss: string,
 };
+
 export class HtmlTemplate {
   readonly content: string;
+  readonly varsList: Placeholders[];
+  readonly #compiled: HandlebarsTemplateDelegate;
 
   constructor(content: string) {
     this.content = content;
-  }
+    const ast = Handlebars.parse(content);
+    this.#compiled = Handlebars.compile(ast, { noEscape: false });
 
-  get acceptsMathcss(): boolean { 
-    return this.content.match(/\{\{\{\s*mathcss\s*\}\}\}/) !== null;
-  }
+    const scanner = new TemplateScanner();
+    scanner.accept(ast);
+    this.varsList = scanner.placeholders;
+  } 
 
   render(content: string, vars: TemplateVars): string {
-    return mustache.render(this.content, {
+    return this.#compiled({
+      ...vars,
       content,
-      title: vars.title,
-      date: vars.date.toISOString(),
-      mathcss: vars.mathcss,
     });
   }
+
+  accepts(name: string): boolean {
+    return this.varsList.some(v => v.name === name);
+  }
 }
+
+// ===========================================================================
+
+interface Placeholders {
+  name: string;
+}
+
+class TemplateScanner extends Handlebars.Visitor {
+  placeholders: Placeholders[] = [];
+  override MustacheStatement(m: hbs.AST.MustacheStatement): void {
+    if (m.path.type === "PathExpression") {
+      this.placeholders.push({ name: (m.path as hbs.AST.PathExpression).original });
+    }
+    else if (m.path.type === "StringLiteral") {
+      this.placeholders.push({ name: (m.path as hbs.AST.StringLiteral).original });
+    }
+  }
+}
+
+// ===========================================================================
 
 const predefinedTemplateNames = ["none", "default", "plain"] as const;
 type EmbedTemplateName = typeof predefinedTemplateNames[number];

@@ -1,45 +1,64 @@
 import fs from "node:fs";
 import { copyFile, readFile, writeFile } from "node:fs/promises";
-import path from "node:path";
-import { Readable, Writable } from "node:stream";
-import { text as readStreamAsText } from "node:stream/consumers";
-import { pipeline } from "node:stream/promises";
+import path, { resolve } from "node:path";
 import { CMarkdown } from "@cobapen/markdown";
-import chokidar from "chokidar";
+import chokidar, { ChokidarOptions } from "chokidar";
 import { minimatch } from "minimatch";
-import { DirPath, FilePath, PathUtils, ResolvedPath } from "./pathutil.js";
-import { HtmlTemplate, TemplateProvider } from "./template.js";
+import { extractFrontmatter } from "./frontmatter.js";
+import { DirPath, FilePath, PathResolver, PathUtils, ResolvedPath } from "./pathutil.js";
+import { HtmlTemplate, TemplateProvider, TemplateVars } from "./template.js";
 
 type PrintFn = (...args: unknown[]) => void;
 
-export interface RenderOptions {
-  quiet: boolean,         // Do not print successful log messages
-  math?: string,          // Math stylesheet path
-}
+export class MdHtmlError extends Error {}
 
-export interface Options extends RenderOptions {
+export interface Options {
+  quiet: boolean,       // Suppress non-error messages
+  stdout: boolean,      // Print output to stdout
   clean: boolean,       // Clear dst folder before conversion
-  stdout: boolean,        // Output to stdout
-  mathFontUrl?: string, // URL to the math font
-  ignore?: string[],     // Ignore patterns (glob/path) for directory mode
-};
+  math?: string,        // Math stylesheet path (if supported)
+  mathFontUrl?: string, // URL to te math font
+  ignore?: string[],    // Ignore patterns (glob/path) for directory conversion
+}
 
 const defaultOptions: Options = {
   quiet: false,
-  clean: false,
   stdout: false,
+  clean: false,
   math: undefined,
-  mathFontUrl: undefined,
   ignore: [],
 };
 
+const watchOptionsBase: ChokidarOptions = {
+  persistent: true,
+  ignoreInitial: true,
+  awaitWriteFinish: {
+    stabilityThreshold: 500,
+  }
+};
+
+enum RunMode {
+  FileConv,
+  DirConv
+};
+
+/**
+ * Markdown to HTML converter. Also works as a document generator.
+ *  
+ * If input is file, the conversion mode is "single file mode".
+ * If input is directory, the conversion mode is "directory mode".
+ * 
+ * A conversion may create additional asset files. If math option is ON,
+ * math-css is generated. + If the template accepts `mathcss`, math-css is 
+ * embedded into the output HTML.
+ * 
+ */
 export class MdHtmlConverter {
   #options: Options;
-  #pathProvider: PathProvider;
+  #renderer: MdHtmlRenderer;
   #tmplProvider: TemplateProvider;
-  #md: CMarkdown;
-  #mdr: MdHtmlRenderer;
-  #print: PrintFn;
+  #pathResolver: PathResolver;
+  #printFn: PrintFn;
   #mathcache: string = "";
 
   static readonly #minimatchOptions = {
@@ -51,86 +70,34 @@ export class MdHtmlConverter {
   constructor(args?: Partial<Options>) {
     this.#options = { ...defaultOptions, ...args };
     this.#tmplProvider = new TemplateProvider();
-    this.#pathProvider = new PathProvider();
-    this.#print = this.#options.quiet ? () => {} : console.log;
-    this.#md = new CMarkdown({
+    this.#pathResolver = new PathResolver();
+    this.#printFn = this.#options.quiet ? () => {} : console.log;
+    
+    const md = new CMarkdown({
       math: {
         fontURL: this.#options.mathFontUrl,
-      },
+      }
     });
-    this.#mdr = new MdHtmlRenderer(this.#md, this.#pathProvider);
-    this.#mathcache = "";
+    this.#renderer = new MdHtmlRenderer(md, this.#pathResolver);
   }
 
-  /**
-   * Check input arguments validity and print messages to the user.
-   * 
-   * @param input       input option
-   * @param output      output option (if specified)
-   * @param template    template option (if specified)
-   */
-  checkArguments(input: string, output?: string, template?: string) {
-    // Check input file exists. ---------------------------
-    const inputPath = PathUtils.open(input);
-
-    // Check input and output. ---------------------------
-    if (inputPath.kind === "file") {
-      if (output !== undefined && output.trim().length === 0) {
-        throw new MdHtmlError("output file cannot be empty");
-      }
-    }
-    else {
-      if (output === undefined || output.trim().length === 0) {
-        throw new MdHtmlError("output dir is not specified");
-      }
-      if (this.#options.stdout === true) {
-        throw new MdHtmlError("--stdout cannot be used when input is directory");
-      }
-    }
-
-    // Check template. --------------------------------------
-    if (template === undefined) {}
-    else if (template !== undefined && template.trim().length === 0) {
-      throw new MdHtmlError("template name cannot be empty");
-    }
-    else if (!this.#tmplProvider.isPredefined(template) && !FilePath.new(template).exists()) {
-      throw new MdHtmlError(`template not found: ${template}`);
-    }
-  }
-
-  #configurePathsForSingle() {
-    this.#pathProvider.configure(DirPath.cwd(), DirPath.cwd());
-  }
-
-  #configurePaths(input: DirPath, output: DirPath) {
-    this.#pathProvider.configure(input, output);
-  }
-
-  #configureForTemplate(template: HtmlTemplate): void {
-    if (this.#options.math === undefined && template.acceptsMathcss) {
-      this.#mdr.embedMathcssEnabled = true;
-    } else {
-      this.#mdr.embedMathcssEnabled = false;
-    }
-  }
-  
   /**
    * Convert markdown to HTML.
-   *  
+   * 
    * If input is file, the conversion mode is "single file mode".
    * If input is directory, the conversion mode is "directory mode".
    * 
    * @param input     conversion source
-   * @param output    conversion output.
+   * @param output    conversion dest.
    * @param template  template to use
    */
   async convert(input: string, output?: string, template?: string): Promise<void> {
-    this.checkArguments(input, output, template);
-    const inputPath = PathUtils.open(input);
-    output = output ?? PathProvider.defaultOutput(input);
-    template = template ?? TemplateProvider.defaultTemplateName;
+    this.#checkArgs(input, output, template);
+    ({input, output, template} = this.#normArgs(input, output, template));
 
+    const inputPath = PathUtils.open(input);
     const tmpl = await this.#tmplProvider.resolveTemplate(template);
+    this.#checkTemplate(tmpl);
     
     if (inputPath.kind === "file") {
       const outputFile = FilePath.new(output);
@@ -142,21 +109,22 @@ export class MdHtmlConverter {
     }
   }
 
+
   /**
    * Watch to convert markdown.
-   *  
-   * If input is file, the conversion mode is "single file mode".
-   * If input is directory, the conversion mode is "directory mode".
    * 
-   * @param input       conversion source
-   * @param output      conversion output
-   * @param template    template to use
+   * Watch mode continuously triggers conversion by monitoring source file change.
+   * This includes the template file as well.
+   * 
+   * @param input     conversion source
+   * @param output    conversion dest.
+   * @param template  template to use
    */
   async watch(input: string, output?: string, template?: string): Promise<void> {
-    this.checkArguments(input, output, template);
+    this.#checkArgs(input, output, template);
+    ({input, output, template} = this.#normArgs(input, output, template));
+
     const inputPath = PathUtils.open(input);
-    output = output ?? PathProvider.defaultOutput(input);
-    template = template ?? TemplateProvider.defaultTemplateName;
 
     if (inputPath.kind === "file") {
       const outputFile = FilePath.new(output);
@@ -168,79 +136,50 @@ export class MdHtmlConverter {
     }
   }
 
+
   /**
    * Convert single file.
    * 
-   * In a single file conversion mode, one HTML file is generated. 
+   * In a single file conversion mode, one HTML file is generated.
    * The paths are relative from the working directory (cwd).
    * 
-   * Stdout/Math options take effects and slightly changes the behavior.
-   * 
-   * @param input       markdown file path.
-   * @param output      output html file path.
-   * @param template    HTML template to use 
-   * @returns 
+   * @param input       markdown file path
+   * @param output      output html file path
+   * @param template    HTML template to use
    */
   async #convertSingle(input: FilePath, output: FilePath, template: HtmlTemplate): Promise<void> {
-    if (this.#options.stdout === true) {
-      return this.#convertToStdout(input, template);
-    }
-
-    this.#configurePathsForSingle();
-    this.#configureForTemplate(template);
-
-    await this.#mdr.writeFile(input, output, template);
-    this.#printPath("wrote:", output);
-
-    if (this.#options.math !== undefined) {
-      await this.#writeMathcss();
-    }
-  }
-
-  /**
-   * Convert single file, and print output to stdout.
-   * 
-   * This method is same as `convertSingle`, but generates no files.
-   * 
-   * @param input       markdown file path
-   * @param template    template to use
-   */
-  async #convertToStdout(input: FilePath, template: HtmlTemplate): Promise<void> {
-    this.#configurePathsForSingle();
-    this.#configureForTemplate(template);
-    await this.#mdr.writeStream(input, process.stdout, template);
+    this.#pathResolver.configureForSingle();
+    await this.#writeHtml(input, output, template);
+    await this.#writeAssets();
   }
 
   /**
    * Convert all markdown files in the input directory.
    * 
    * In this mode, input must be a directory. Markdown files are converted to 
-   * HTML, other files are copied without modified. 
-   * 
-   * Stdout option cannot be used in this mode.
+   * HTML, other files are copied without modified.
    * 
    * @param inputDir    input directory path
-   * @param outputDir   ouput directory path
-   * @param template    template to use
+   * @param outputDir   output directory path
+   * @param template    HTML template to use
    */
   async #convertDir(inputDir: DirPath, outputDir: DirPath, template: HtmlTemplate): Promise<void> {
-    this.#configurePaths(inputDir, outputDir);
-    this.#configureForTemplate(template);
-
+    this.#pathResolver.configure(inputDir, outputDir);
+    
     if (this.#options.clean) {
       await outputDir.clean();
     }
 
     const allFiles = await inputDir.readdir();
     const files = allFiles.filter(f => !this.#shouldIgnore(ResolvedPath.new(f.parentPath + "/" + f.name)));
-
-    // If embed-mathcss is ON, prerender all markdown files and obtain a 
-    // full math css before transformation.
-    if (this.#mdr.embedMathcssEnabled) {
+    
+    // If embed-mathcss is ON, prerender all markdown files and obtain a
+    // full math css before transformation (2-pass render).
+    if (this.#renderer.embedMathcssEnabled) {
       const promises = files.map(async file => {
         const filePath = FilePath.new(file.parentPath + "/" + file.name);
-        if (filePath.ext === ".md") {
-          await this.#prerender(filePath, template);
+        if (PathUtils.compareFileExt(filePath.ext, ".md")) {
+          await this.#writeHtml(filePath, undefined, template);
         }
       });
       for (const p of promises) {
@@ -257,35 +196,42 @@ export class MdHtmlConverter {
       await p;
     }
 
-    if (this.#options.math !== undefined) {
-      await this.#writeMathcss();
-    }
+    await this.#writeAssets();
   }
 
   /**
    * Start watch mode for single file.
    * 
-   * The method converts the file once, and start watching the file.
+   * The method converts the file once, and start watching file change.
    * 
    * @param input     markdown file path
    * @param output    output html file path
-   * @param template 
+   * @param template  template name
    */
   async #watchSingle(input: FilePath, output: FilePath, template: string): Promise<void> {
+    const tmplFile = FilePath.new(template);
     const tmpl = await this.#tmplProvider.resolveTemplate(template);
-    
     await this.#convertSingle(input, output, tmpl);
 
     const watchlist = [input.absPath];
-    const watcher = chokidar.watch(watchlist, {
-      persistent: true,
-      ignoreInitial: true
-    });
-
+    if (!this.#tmplProvider.isPredefined(template) && tmplFile.exists()) {
+      watchlist.push(tmplFile.absPath);
+    }
+    
+    const watcher = chokidar.watch(watchlist, watchOptionsBase);
     watcher.on("change", async (changedFile) => {
-      const file = PathUtils.open(changedFile);
-      if (PathUtils.isFilePath(file)) {
-        await this.#convertSingle(file, output, tmpl);
+      try {
+        const file = PathUtils.open(changedFile);
+        if (PathUtils.isFilePath(file)) {
+          await this.#convertSingle(file, output, tmpl);
+        }
+      }
+      catch (err) {
+        if (err instanceof Error) {
+          console.error("Error: ", err.message);
+        } else {
+          console.error("Error: ", err);
+        }
       }
     });
   }
@@ -293,15 +239,15 @@ export class MdHtmlConverter {
   /**
    * Start watch mode.
    * 
-   * The method converts all files first, then converts or copies the source
+   * The method convers all files first, then converts or copies the source
    * files that have changed.
    * 
-   * @param inputDir    input directory
-   * @param outputDir   output html directory
-   * @param template    template to use
+   * @param inputDir     input directory
+   * @param outputDir    output html directory
+   * @param template  template to use
    */
   async #watchDir(inputDir: DirPath, outputDir: DirPath, template: string): Promise<void> {
-    const templateFilePath = FilePath.new(template);
+    const tmplFile = FilePath.new(template);
     const tmpl = await this.#tmplProvider.resolveTemplate(template);
     await this.#convertDir(inputDir, outputDir, tmpl);
 
@@ -309,103 +255,155 @@ export class MdHtmlConverter {
       const changedFile = FilePath.new(filepath);
       if (!this.#shouldIgnore(changedFile)) {
         await this.#transform(changedFile, tmpl);
-        await this.#writeMathcss();
+        await this.#writeAssets();
       }
     };
 
     const onTemplateChange = async () => {
-      const newTmpl = await this.#tmplProvider.resolveTemplate(template, { useCache: false });
+      const newTmpl = await this.#tmplProvider.resolveTemplate(template, { useCache: false});
+      this.#checkTemplate(newTmpl);
       this.#mathcache = "";
-      this.#configureForTemplate(newTmpl);
       await this.#convertDir(inputDir, outputDir, newTmpl);
     };
-    
+
     const watchlist = [inputDir.absPath];
-    if (templateFilePath.exists()) {
-      watchlist.push(templateFilePath.absPath);
+    if (!this.#tmplProvider.isPredefined(template) && tmplFile.exists()) {
+      watchlist.push(tmplFile.absPath);
     }
 
     const shouldIgnore = (p: string): boolean => {
-      if (p === templateFilePath.absPath)
+      if (p === tmplFile.absPath)
         return false;
-      return this.#shouldIgnore(ResolvedPath.new(p));
+      else
+        return this.#shouldIgnore(ResolvedPath.new(p));
     };
+
     const ignored = (this.#options.ignore && this.#options.ignore.length > 0)
       ? shouldIgnore
       : undefined;
 
     const watcher = chokidar.watch(watchlist, {
-      persistent: true,
-      ignoreInitial: true,
+      ...watchOptionsBase,
       ignored,
     });
+
     watcher
       .on("add", async filePath => {
         await renderOnChange(filePath);
       })
       .on("change", async filePath => {
-        if (filePath === templateFilePath.absPath) {
+        if (filePath === tmplFile.absPath) {
           await onTemplateChange();
         } else {
           await renderOnChange(filePath);
         }
-      })
-      .on("unlink", (_filepath) => {
-        // do nothing?
       });
 
     this.#print(`Watch started: ${inputDir}`);
   }
 
-  async #prerender(file: FilePath, template: HtmlTemplate): Promise<string> {
-    const content = await readFile(file.absPath, "utf-8");
-    return this.#mdr.renderMarkdown(content, template, file);
+  /**
+   * Return file conversion or directory conversion.
+   */
+  static #getRunMode(input: string): RunMode {
+    const inputPath = PathUtils.open(input);
+    return (inputPath.kind === "file")
+      ? RunMode.FileConv
+      : RunMode.DirConv;
   }
 
-  async #transform(file: FilePath, template: HtmlTemplate): Promise<void> {
-    const inDir = this.#pathProvider.inputDir;
-    const outDir = this.#pathProvider.outputDir;
-    const relPath = file.getPath(inDir);
 
-    if (file.ext === ".md") {
-      const outputPath = FilePath.new(relPath.replace(/\.md$/i, ".html"), outDir);
-      await this.#mdr.writeFile(file, outputPath, template);
-      this.#printPath("wrote:", outputPath);
-
+  /** Set default values for undefined/invalid user inputs. */
+  #normArgs(input: string, output?: string, template?: string) {
+    // Output can be omitted in file mode (a.xx => a.html)
+    if (!isValid(output)) {
+      if (MdHtmlConverter.#getRunMode(input) === RunMode.FileConv) {
+        output = PathResolver.defaultOutput(input);
+      } else {
+        output = "";
+      }
     }
-    else if (file.isFile()) {
-      const outputPath = FilePath.new(relPath, outDir);
-      await outputPath.parent.mkdir();
-      await copyFile(file.absPath, outputPath.absPath, fs.constants.COPYFILE_FICLONE);
-      this.#printPath("copied:", outputPath);
+    // Use default template 
+    if (!isValid(template)) {
+      template = TemplateProvider.defaultTemplateName;
     }
+    return { input, output, template };
   }
-  
-  async #writeMathcss(): Promise<void> {
-    if (this.#options.math) {
-      const mathcss = this.#mdr.getMathcss();
-      if (this.#mathcache !== mathcss) {
-        const dstPath = this.#pathProvider.relativeFromOutput(this.#options.math);
-        this.#mdr.writeMathcss(dstPath);
-        this.#printPath("wrote:", dstPath);
-        this.#mathcache = mathcss;
+
+  /** Check user input arguments. */
+  #checkArgs(input: string, output?: string, template?: string) {
+    this.#checkDstPath(input, output);
+    this.#checkTemplateName(template);
+  }
+
+  /**
+   * Check dstPath argument.
+   * 
+   * Possible values are UNDEF, VALID or INVALID.
+   * In file conversion mode, --output option can be omitted (uses input filename).
+   * However when it is specified, it must be a valid path.
+   * (--stdout will override the settings and makes output go to stdout)
+   * 
+   * In dir conversion mode, output cannot be omitted. 
+   *
+   * mode  --output    
+   * File  Undef     File
+   * File  Invalid   ERR
+   * File  Valid     File
+   * 
+   * Dir   Undef     ERR
+   * Dir   Invalid   ERR
+   * Dir   Valid     OK
+   */
+  #checkDstPath(input: string, output?: string) {
+    const mode = MdHtmlConverter.#getRunMode(input);
+    if (mode === RunMode.FileConv) {
+      if (isEmpty(output)) {
+        throw new MdHtmlError("output file cannot be empty");
+      }
+    }
+    else if (mode === RunMode.DirConv) {
+      if (!isValid(output)) {
+        throw new MdHtmlError("output dir is not specified");
+      }
+      if (resolve(input) === resolve(output)) {
+        throw new MdHtmlError("input and output dir is same");
+      }
+      if (this.#options.stdout === true) {
+        throw new MdHtmlError("--stdout cannot be used when input is directory");
       }
     }
   }
 
-  #printPath(msg: string, file: FilePath, refDir: DirPath = this.#pathProvider.outputDir): void {
-    const relPath = file.getPath(refDir);
-    const path = relPath.startsWith("..") ? file.absPath : relPath;
-    this.#print(msg, path);
+  #checkTemplateName(name?: string) {
+    if (isEmpty(name)) {
+      throw new MdHtmlError("template name cannot be empty");
+    }
+    else if (isValid(name)) {
+      if (this.#tmplProvider.isPredefined(name)) {
+        return; // resolved
+      }
+      if (!FilePath.new(name).exists()) {
+        throw new MdHtmlError(`template not found: ${name}`);
+      }
+    }
   }
-  
+
+  #checkTemplate(tmpl: HtmlTemplate) {
+    if (this.#options.math === undefined && tmpl.accepts("mathcss")) {
+      this.#renderer.embedMathcssEnabled = true;
+    } else {
+      this.#renderer.embedMathcssEnabled = false;
+    }
+  }
+
   #shouldIgnore(rp: ResolvedPath): boolean {
     const patterns = this.#options.ignore;
     if (!patterns || patterns.length === 0) {
       return false;
     }
 
-    const inDir = this.#pathProvider.inputDir;
+    const inDir = this.#pathResolver.inputDir;
     const rel = path.relative(inDir.absPath, rp.absPath).replace(/\\/g, "/");
     const abs = rp.absPath.replace(/\\/g, "/");
     const base = rp.basename;
@@ -422,75 +420,134 @@ export class MdHtmlConverter {
     }
     return false;
   }
+
+  /**
+   * (Private) convert markdown file to HTML file using the template.
+   * 
+   * @param input     source file
+   * @param output    destination file (null for no-output)
+   * @param template  template
+   */
+  async #writeHtml(input: FilePath, output: FilePath|undefined, template: HtmlTemplate): Promise<void> {
+    const content = await readFile(input.absPath, "utf-8");
+    const html = this.#renderer.renderPage(content, template, input);
+    if (output === undefined) {
+      // no output
+    }
+    else if (this.#options.stdout === true) {
+      console.log(html);
+    }
+    else {
+      await output.parent.mkdir();
+      await writeFile(output.absPath, html);
+      this.#printPath("wrote:", output);
+    }
+  }
+
+  /**
+   * (Private) transform file from SRC to DST. Non-markdown file is copied.
+   */
+  async #transform(file: FilePath, template: HtmlTemplate): Promise<void> {
+    const inDir = this.#pathResolver.inputDir;
+    const outDir = this.#pathResolver.outputDir;
+    const relPath = file.getPath(inDir);
+
+    if (PathUtils.compareFileExt(file.ext, ".md")) {
+      const outputPath = FilePath.new(relPath.replace(/\.md$/i, ".html"), outDir);
+      await this.#writeHtml(file, outputPath, template);
+
+    }
+    else if (file.isFile()) {
+      const outputPath = FilePath.new(relPath, outDir);
+      await outputPath.parent.mkdir();
+      await copyFile(file.absPath, outputPath.absPath, fs.constants.COPYFILE_FICLONE);
+      this.#printPath("copied:", outputPath);
+    }
+  }
+
+  /**
+   * (Private) generate asset files.
+   */
+  async #writeAssets(): Promise<void> {
+    if (this.#options.math) {
+      const mathcss = this.#renderer.getMathcss();
+      if (this.#mathcache !== mathcss) {
+        const dstPath = this.#pathResolver.relativeFromOutput(this.#options.math);
+        await writeFile(dstPath.absPath, mathcss);
+        this.#printPath("wrote:", dstPath);
+        this.#mathcache = mathcss;
+      }
+    }
+  }
+
+  #print(...args: unknown[]) {
+    this.#printFn(...args);
+  }
+
+  #printPath(msg: string, file: FilePath, refDir: DirPath = this.#pathResolver.outputDir): void {
+    const relPath = file.getPath(refDir);
+    const path = relPath.startsWith("..") ? file.absPath : relPath;
+    this.#print(msg, path);
+  }
 }
 
 
+// ========================================================================
+
 export class MdHtmlRenderer {
-  readonly #md: CMarkdown;
-  readonly #pathProvider: PathProvider;
 
-  #embedMathcss: boolean;
-  
-  constructor(md: CMarkdown, pathProvider: PathProvider) {
-    this.#md = md;
-    this.#pathProvider = pathProvider;
-    this.#embedMathcss = false;
+  protected readonly _engine: CMarkdown;
+  protected readonly _pathResolver: PathResolver;
+  protected _embedMathcss: boolean;
+
+  constructor(engine: CMarkdown, pathResolver: PathResolver) {
+    this._engine = engine;
+    this._pathResolver = pathResolver;
+    this._embedMathcss = false;
   }
 
-  get embedMathcssEnabled(): boolean { return this.#embedMathcss; }
-  set embedMathcssEnabled(value: boolean) { this.#embedMathcss = value; }
+  get embedMathcssEnabled(): boolean { return this._embedMathcss;}
+  set embedMathcssEnabled(value: boolean) { this._embedMathcss = value; }
 
-  /** Open file and write converted HTML to dst. */
-  async writeFile(file: FilePath, dst: FilePath|undefined, template: HtmlTemplate): Promise<void> {
-    if (dst === undefined) {
-      return this.writeStream(file, process.stdout, template);
-    } 
-    else {
-      await dst.parent.mkdir();
-      const w = dst.getWriteStream();
-      return this.writeStream(file, w, template);
-    }
-  }
+  renderPage(md: string, template: HtmlTemplate, file: FilePath): string {
+    // -- Extract frontmatter
+    const { meta, body } = extractFrontmatter(md);
 
-  /** Open file and write converted HTML to stream */
-  async writeStream(filePath: FilePath, w: Writable, template: HtmlTemplate): Promise<void> {
-    const content = await readFile(filePath.absPath, "utf-8");
-    return this.write(Readable.from(content), filePath, w, template);
+    // -- Render markdown
+    let html = this._engine.render(body);
+
+    // -- Prepare variables
+    const title = (typeof meta.title === "string" && isValid(meta.title)) ? meta.title : "";
     
-  }
-
-  /** Convert markdown and write HTML to stream*/
-  async write(md: string|Readable, filepath: string|FilePath, w: Writable, template: HtmlTemplate, ): Promise<void> {
-    if (md instanceof Readable) { 
-      md = await readStreamAsText(md);
-    }
-    if (typeof filepath === "string") { 
-      filepath = FilePath.new(filepath);
-    }
-
-    const html = this.renderMarkdown(md, template, filepath);
-    await pipeline(Readable.from(html), w);
-  }
-
-  renderMarkdown(content: string, template: HtmlTemplate, file: FilePath) : string {
-    let html = this.#md.render(content, {
-      file: file.location,
-    });
-
-    // If output contains math and embed math mode is enabled, use embed the
-    // css input the output.
-    const mathcss = (html.includes("<mjx-") && this.#embedMathcss)
-      ? this.getMathcss() : "";
-
-    html = template.render(html, {
-      title: file.filename,
+    const vars: TemplateVars = {
+      ...meta,
+      title,
       date: new Date(Date.now()),
-      mathcss: mathcss,
-    });
+    };
+
+    // Embed mathcss - 
+    if (this.embedMathcssEnabled && html.includes("<mjx-")) {
+      vars["mathcss"] = this.getMathcss();
+    }
+
+    for (const v of template.varsList) {
+      if (!(v.name in vars)) {
+        vars[v.name] = "";
+      }
+    }
+
+    // -- Render HTML template
+    html = template.render(html, vars);
+
+    // -- Replace HTML rootRelative Links
     html = this.replaceHtmlLinks(html, file);
     return html;
   }
-  
+
+  getMathcss(): string {
+    return this._engine.mathcss().replace(/\n*$/, ""); // bug? remove empty lines at end of file
+  }
+
   replaceHtmlLinks(html: string, file: FilePath): string {
     const attrs = [
       "href", "src", "action", "formaction", "poster", "cite", "data",
@@ -502,7 +559,7 @@ export class MdHtmlRenderer {
 
     const replaceLink = (link: string) =>{
       if (link.startsWith(absMarker)) {
-        const target = this.#pathProvider.relativeFromInput(link.substring(2));
+        const target = this._pathResolver.relativeFromInput(link.substring(2));
         return target.getPath(file.parent).replace(/\\/g, "/");
       } else {
         return link;
@@ -525,61 +582,20 @@ export class MdHtmlRenderer {
       }
       return match;
     });
-  }  
-
-  
-  async writeMathcss(dstPath: FilePath): Promise<void> {
-    const mathcss = this.getMathcss();
-    await dstPath.parent.mkdir();
-    await writeFile(dstPath.absPath, mathcss);
-  }
-
-  getMathcss() : string {
-    return this.#md.mathcss().replace(/\n*$/, ""); // bug? remove empty lines at end of file
   }
 }
 
 
-
-export class PathProvider {
-
-  #inputDir = DirPath.new(process.cwd());
-  #outputDir = DirPath.new(process.cwd());
-  constructor() {}
-
-  get inputDir(): DirPath { return this.#inputDir; }
-  get outputDir(): DirPath { return this.#outputDir; }
-
-  configureForSingle() {
-    this.#inputDir = DirPath.cwd();
-    this.#outputDir = DirPath.cwd();
-  }
-
-  configure(input: DirPath, output: DirPath) {
-    this.#inputDir = input;
-    this.#outputDir = output;
-  }
-
-  relativeFromInput(path: string): FilePath {
-    if (path.startsWith("@/")) {
-      return FilePath.new(path.substring(2), this.#inputDir);
-    } else {
-      return FilePath.new(path, this.#inputDir);
-    }
-  }
-
-  relativeFromOutput(path: string): FilePath {
-    if (path.startsWith("@/")) {
-      return FilePath.new(path.substring(2), this.#outputDir);
-    } else {
-      return FilePath.new(path, this.#outputDir);
-    }
-  }
-
-  /** Get default output path. (Valid only for single mode) */
-  static defaultOutput(input: string): string {
-    return path.basename(input, path.extname(input)) + ".html";
-  }
+/**
+ * Check if string is valid (non-empty).
+ */
+function isValid(value: string|undefined): value is string {
+  return value !== undefined && value.trim().length > 0;
 }
 
-export class MdHtmlError extends Error {}
+/**
+ * Check if string is empty after trimmed.
+ */
+function isEmpty(value?: string): value is string {
+  return value !== undefined && value.trim().length === 0;
+}

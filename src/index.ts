@@ -23,26 +23,24 @@ program
     const { intoConvOptions, loadConfigFile, mergeOptions } = await import("./config.js");
     const { MdHtmlConverter, MdHtmlError } = await import("./mdhtml.js");
 
-    const fileConfig = options.config
-      ? await loadConfigFile(options.config as string)
-      : {};
-    
     try {
-      const merged = mergeOptions(fileConfig, options);
-      const resolvedInput = merged.input ?? input ?? "";
-      if (resolvedInput.trim().length === 0) {
+      const fileconf = options.config
+        ? await loadConfigFile(options.config as string)
+        : {};
+      const opts = mergeOptions(fileconf, options);
+      input = input ?? opts.input ?? "";
+      if (!isValid(input)) {
         throw new MdHtmlError("<input> is not specified");
       }
-      const convOptions = intoConvOptions(merged);
+      const convOptions = intoConvOptions(opts);
       const converter = new MdHtmlConverter(convOptions);
-
-      const template = merged.template;
-      const output = merged.output;
+      const template = opts.template;
+      const output = opts.output;
     
-      if (merged.watch === true) {
-        await converter.watch(resolvedInput, output, template);
+      if (opts.watch === true) {
+        await converter.watch(input, output, template);
       } else {
-        await converter.convert(resolvedInput, output, template);
+        await converter.convert(input, output, template);
       }
     } 
     catch (err: unknown) {
@@ -61,8 +59,6 @@ function multiple(val: string, prev: string[]) {
   return prev;
 }
 
-
-
-
-
-
+function isValid(value? :string): value is string {
+  return value !== undefined && value.trim().length > 0;
+}

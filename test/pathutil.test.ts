@@ -3,25 +3,10 @@ import { describe, expect, it } from "vitest";
 
 import { FilePath, ResolvedPath } from "../src/pathutil.js";
 
-const cwd = process.cwd();
-
-
-
-
-
-
-/**
- * ResolvedPath resolves relative path to absolute path.
- * 
- * 
- * 
- * 
- * 
- */
-
-
 describe("ResolvedPath", () => {
   describe("init ResolvedPaths with", () => {
+    const cwd = process.cwd();
+
     it("file in cwd", () => {
       // $cwd/file.md
       const rp = ResolvedPath.new("file.md");

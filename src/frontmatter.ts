@@ -1,6 +1,6 @@
 import { parse as parseYaml } from "yaml";
 
-interface FrontmatterResult {
+interface Fm {
   meta: Record<string, unknown>;
   body: string;
 }
@@ -8,12 +8,10 @@ interface FrontmatterResult {
 /**
  * Extract YAML frontmatter from markdown.
  */
-export function extractFrontmatter(content: string): FrontmatterResult {
-  const frontmatterRegex = /^---[ \t]*\r?\n([\s\S]*?\n)?---[ \t]*(?:\r?\n|$)/;
-  const match = content.match(frontmatterRegex);
-  if (!match) {
-    return { meta: {}, body: content };
-  }
+export function extractFrontmatter(content: string): Fm {
+  const fmRegex = /^---[ \t]*\r?\n([\s\S]*?\n)?---[ \t]*(?:\r?\n|$)/;
+  const match = content.match(fmRegex);
+  if (!match) return { meta: {}, body: content };
 
   const yamlStr = match[1]?.replace(/\r?\n$/, "") ?? "";
   const body = content.slice(match[0].length);

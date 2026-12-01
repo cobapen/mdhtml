@@ -1,8 +1,8 @@
 import path from "node:path";
 import { CMarkdown } from "@cobapen/markdown";
 import { describe, expect, it } from "vitest";
-import { MdHtmlRenderer } from "../src/mdhtml.js";
-import { DirPath, FilePath, PathResolver } from "../src/pathutil.js";
+import { PathResolver } from "../src/link-rewrite.js";
+import { DirPath, FilePath } from "../src/pathutil.js";
 
 describe("PathResolver", () => {
   

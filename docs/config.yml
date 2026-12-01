@@ -1,8 +1,12 @@
 input: docs
 output: public
 template: docs/_template.html
-math: css/math.css
 clean: true
+concurrent: true
+markdown:
+  math: css/math.css
+filter:
+  - "*.md"
 ignore:
   - ".*"
   - config.yml

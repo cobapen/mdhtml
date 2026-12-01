@@ -1,15 +1,43 @@
+
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import Handlebars from "handlebars";
-import { defaultTemplate } from "./templates/default.js";
-import { plainTemplate } from "./templates/plain.js";
+import { assertTextFile, FsFile, FsFile_Text } from "../frostsmith.js";
+import { HtmlRenderer } from "../layout.js";
+import { defaultTemplate } from "./presets/default.js";
+import { plainTemplate } from "./presets/plain.js";
+
+export function hbRenderer(defaultLayout: string): HtmlRenderer {
+  const templateProvider = new TemplateProvider();
+  return async (file: FsFile) => {
+    assertTextFile(file);
+    const template = await templateProvider.resolveTemplate(file.meta?.layout ?? defaultLayout);
+    return applyTemplate(file, template);
+  };
+}
+
+function applyTemplate(file: FsFile_Text, template: HtmlTemplate): string {
+  // const title =  meta.title === "string" ? meta.title : "";
+  
+  // const vars = {
+  //   ...meta,
+  //   title,
+  //   date: new Date(Date.now()),
+  // };
+  
+  // for (const v of template.varsList) {
+  //   if (!(v.name in vars))
+  //     vars[v.name] = "";
+  // }
+  
+  // -- Render HTML template
+  let html = template.render(file);
+
+  return html;
+}
 
 
-export interface TemplateVars {
-  [key: string]: unknown;
-  title: string,
-  date: Date,
-};
+// ======================================================================
 
 export class HtmlTemplate {
   readonly content: string;
@@ -26,10 +54,15 @@ export class HtmlTemplate {
     this.varsList = scanner.placeholders;
   } 
 
-  render(content: string, vars: TemplateVars): string {
+  render(file: FsFile): string {
+    assertTextFile(file);
+    const mathcss = file.content.includes("<mjx-") ? file.cache?.mathcss : undefined;
     return this.#compiled({
-      ...vars,
-      content,
+      ...file,
+      ...file.meta,
+      content: file.content,
+      date: new Date(),
+      ...(mathcss ? { mathcss } : {}),
     });
   }
 
@@ -58,19 +91,6 @@ class TemplateScanner extends Handlebars.Visitor {
 
 // ===========================================================================
 
-const predefinedTemplateNames = ["none", "default", "plain"] as const;
-type EmbedTemplateName = typeof predefinedTemplateNames[number];
-
-const predefinedTemplates = {
-  none: new HtmlTemplate("{{{content}}}"),
-  default: new HtmlTemplate(defaultTemplate),
-  plain: new HtmlTemplate(plainTemplate),
-} satisfies Record<EmbedTemplateName, HtmlTemplate>;
-
-type ResolveTemplateArgs = {
-  srcDir: string,
-  useCache: boolean
-};
 export class TemplateProvider {
   readonly cache: Record<string, HtmlTemplate>;
 
@@ -94,8 +114,7 @@ export class TemplateProvider {
     this.cache[name] = tmpl;
   }
 
-  async resolveTemplate(template: string, args?: Partial<ResolveTemplateArgs>): Promise<HtmlTemplate> {
-    const useCache = args?.useCache ?? true;
+  async resolveTemplate(template: string, useCache: boolean = true): Promise<HtmlTemplate> {
 
     if (template === undefined || template.trim().length === 0) {
       return TemplateProvider.embed.default;
@@ -122,3 +141,17 @@ export class TemplateProvider {
     return TemplateProvider.embed.default;
   }
 }
+
+
+// ===========================================================================
+
+const predefinedTemplateNames = ["none", "default", "plain"] as const;
+type EmbedTemplateName = typeof predefinedTemplateNames[number];
+
+const predefinedTemplates = {
+  none: new HtmlTemplate("{{{content}}}"),
+  default: new HtmlTemplate(defaultTemplate),
+  plain: new HtmlTemplate(plainTemplate),
+} satisfies Record<EmbedTemplateName, HtmlTemplate>;
+
+

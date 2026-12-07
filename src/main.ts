@@ -20,12 +20,12 @@ program
   .argument("[input]", "Input file or directory")
   .addOption(new Option("-o, --output <path>", "Output filename or directory"))
   .addOption(new Option("-t, --template <file>", "HTML template"))
-  .addOption(new Option("--templates <dir>", "HTML template (directory)"))
+  .addOption(new Option("--template-dir <dir>", "HTML template (directory)"))
   .addOption(new Option("-c, --config <file>", "Use config file"))
   .addOption(new Option("--clean", "Delete output directory before conversion"))
   .addOption(new Option("-w, --watch", "Run in watch mode"))
-  .addOption(new Option("--ignore <pattern>", "Ignore files (glob/file)").argParser(multiple).default([] as string[]))
-  .addOption(new Option("--filter <pattern>", "Filter files (glob/file)").argParser(multiple).default([] as string[]).hideHelp())
+  .addOption(new Option("--ignore <pattern>", "Ignore files (glob/file)").argParser(multiple))
+  .addOption(new Option("--filter <pattern>", "Filter files (glob/file)").argParser(multiple).hideHelp())
   .addOption(new Option("-q, --quiet", "Run in quiet mode"))
   .addOption(new Option("--math [file]", "Generate math stylesheet").hideHelp())
   .addOption(new Option("--math-font-url <path>", "Set math font").hideHelp())
@@ -50,7 +50,6 @@ program
 
 await program.parseAsync(process.argv);
 
-function multiple(val: string, prev: string[]) {
-  prev.push(val);
-  return prev;
+function multiple(val: string, prev: string[] = []) {
+  return [...prev, val];
 }

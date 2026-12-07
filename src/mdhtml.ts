@@ -1,22 +1,35 @@
-import { relative } from "node:path";
 import { FSWatcher } from "chokidar";
 import { minimatch } from "minimatch";
 import { BuildOptions, checkUserOptions, formatUserOptions, loadConfigFile, mergeCliOptions } from "./config.js";
 import type { CliOptions, MdHtmlOptions } from "./config.js";
 import { frontmatterPlugin } from "./frontmatter.js";
-import { Frostsmith, FsCache, plugins } from "./frostsmith.js";
+import type { FileMetadata } from "./frontmatter.js";
+import { Frostsmith, FsCache, FsPlugin, plugins } from "./frostsmith.js";
 import { Options as TemplatePluginOptions, plugin as templatePlugin } from "./layout.js";
 import { linkRewritePlugin, PathResolver } from "./link-rewrite.js";
 import { plugin as markdownPlugin } from "./markdown.js";
-import { DirPath } from "./pathutil.js";
+import { DirPath, FilePath, NPath } from "./pathutil.js";
+
+type ConvMode = (FilePath|DirPath)["kind"];
+
+declare module "./frostsmith.js" {
+  interface FsCache {
+    globalMeta?: FileMetadata;
+  }
+}
 
 export class MdHtmlError extends Error {}
 
 export class MdHtmlApp {
 
-  static async build(options: BuildOptions) {
-    const { cache } = await MdHtmlApp.#prepareAndBuild(options);
-    MdHtmlApp.#reportResult(options, cache);
+  static async build(options: BuildOptions): Promise<void|FSWatcher> {
+    const { cache, pipeline, convMode } = await MdHtmlApp.#prepareAndBuild(options);
+    if (convMode === "dir") {
+      MdHtmlApp.#reportResult(options, cache);
+    }
+    if (options.watch) {
+      return pipeline.watchStart(cache);
+    }
   }
 
   static async watch(options: BuildOptions): Promise<FSWatcher> {
@@ -27,39 +40,59 @@ export class MdHtmlApp {
   static async #prepareAndBuild(rawOptions: BuildOptions) {
     checkUserOptions(rawOptions);
     const options = formatUserOptions(rawOptions);
-    const pipeline = MdHtmlApp.createPipeline(options);
+    const [pipeline, convMode ] = MdHtmlApp.createPipeline(options);
     
     if (options.clean) pipeline.clean();
 
-    const cache = {} as FsCache;
+    const cache: FsCache = { globalMeta: options.meta };
     await pipeline.build(cache);
     
-    return { options, pipeline, cache };
+    return { options, pipeline, convMode, cache };
   }
 
-  private static createPipeline(options: BuildOptions): Frostsmith {
-    const src = DirPath.new(options.input);
-    const dst = DirPath.new(options.output);
-    const pathResolver = new PathResolver();
-    src.isFile() 
-      ? pathResolver.configureForSingle()
-      : pathResolver.configure(src, dst);
+  private static createPipeline(options: BuildOptions): [Frostsmith, ConvMode] {
+    const input = NPath.open(options.input);
+    
+    const output = input.kind === "file"
+      ? FilePath.new(options.output)
+      : DirPath.new(options.output);
 
     const pipeline = new Frostsmith({
-      src: relative(process.cwd(), src.absPath),
-      dst: relative(process.cwd(), dst.absPath),
+      src: input.absPath,
+      dst: output.absPath,
       filter: getFilterFn(options),
     });
-    pipeline.use(plugins.loadTextPlugin(src.absPath, [".md"]));
+
+    // Frostsmith plugins needs src/dstonly works for directories, so if input is file, use the parent directory.
+    const srcDir = input.kind === "file" ? input.parent : input;
+    const dstDir = output.kind === "file" ? output.parent : output;
+
+    const pathResolver = new PathResolver();
+    
+    input.kind === "file"
+      ? pathResolver.configureForSingle()
+      : pathResolver.configure(srcDir, dstDir);
+
+    pipeline.use(plugins.loadTextPlugin(srcDir.absPath, [".md"]));
     pipeline.use(frontmatterPlugin());
-    pipeline.use(markdownPlugin(options.markdown));
+    pipeline.use(markdownPlugin({
+      mathcss: options.markdown.mathcss,
+      mathFontUrl: options.markdown.mathfont
+    }));
     pipeline.use(templatePlugin(getTemplateOptions(options)));
     pipeline.use(linkRewritePlugin(pathResolver));
-    pipeline.use(plugins.writePlugin(src.absPath, dst.absPath,{ 
+
+    if (input.kind === "file") {
+      const renderedName = input.basename.replace(/\.md$/i, ".html");
+      pipeline.use(renameFilePlugin(renderedName, output.basename));
+    }
+    
+    pipeline.use(plugins.writePlugin(srcDir.absPath, dstDir.absPath,{ 
       concurrent: options.concurrent,
       quiet: options.quiet
     }));
-    return pipeline; 
+
+    return [pipeline, input.kind];
   }
 
   static #reportResult(options: BuildOptions, cache: FsCache) {
@@ -78,7 +111,6 @@ export class MdHtmlApp {
   }
 
   static async runFromCLI(input: string|undefined, cli: CliOptions): Promise<void> {
-    
     let options: MdHtmlOptions = {};
     if (cli.config) {
       options = await loadConfigFile(cli.config);
@@ -99,16 +131,9 @@ export class MdHtmlApp {
 function getTemplateOptions(options: BuildOptions): TemplatePluginOptions {
   if (options.template) {
     return {
-      layoutDir: process.cwd(),
-      default: options.template.name,
+      layoutDir: options.template.directory ?? process.cwd(),
+      default: options.template.file,
       renderer: options.template.type,
-    };
-  }
-  else if (options.templates) {
-    return {
-      layoutDir: options.templates.path,
-      default: options.templates.default,
-      renderer: options.templates.type,
     };
   }
   else {
@@ -117,21 +142,21 @@ function getTemplateOptions(options: BuildOptions): TemplatePluginOptions {
 }
 
 function getFilterFn(options: BuildOptions): (path: string) => boolean {
-  // function that excludes ignore, includes filter
-  return (path: string) => {
-    for (const pattern of options.ignore) {
-      if (minimatch(path, pattern)) {
-        return false;
-      }
-    }
-    for (const pattern of options.filter) {
-      if (minimatch(path, pattern)) {
-        return true;
-      }
-    }
-    return true;
-  };
+  return path => !options.ignore.some(pattern => minimatch(path, pattern)) &&
+    (options.filter.length === 0 || options.filter.some(pattern => minimatch(path, pattern)));
+}
 
+function renameFilePlugin(from: string|RegExp, to: string): FsPlugin {
+  return async files => {
+    for (const file of Object.values(files)) {
+      const newPath = file.path.replace(from, () => to); // kiken!
+      if (newPath !== file.path) {
+        delete files[file.path];
+        file.path = newPath;
+        files[newPath] = file;
+      };
+    }
+  };
 }
 
 /**

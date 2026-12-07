@@ -43,45 +43,39 @@ export class PathResolver {
   }
 }
 
+export function linkRewrite(html: string, outputPath: string, pathResolver: PathResolver): string {
+  const attrs = [
+    "href", "src", "action", "formaction", "poster", "cite", "data",
+    "manifest", "srcset", "imgsrcset", "ping", "content", "usemap"
+  ].join("|");
+  const regex = new RegExp(`(${attrs})\\s*=\\s*["']([^"']+)["']`, "g");
+  const absMarker = "@/";
+
+  const replaceLink = (link: string) => {
+    if (!link.startsWith(absMarker)) return link;
+    const target = pathResolver.relativeFromOutput(link.substring(absMarker.length));
+    const current = FilePath.new(outputPath, pathResolver.outputDir);
+    return target.getPath(current.parent).replace(/\\/g, "/");
+  };
+
+  return html.replace(regex, (match, attr: string, value: string) => {
+    if (attr === "srcset" || attr === "imgsrcset") {
+      const replaced = value.split(",")
+        .map(part => part.split(" ").map(replaceLink).join(" "))
+        .join(",");
+      return `${attr}="${replaced}"`;
+    }
+    if (value.startsWith(absMarker)) {
+      return `${attr}="${replaceLink(value)}"`;
+    }
+    return match;
+  });
+}
+
 export function linkRewritePlugin(pathResolver: PathResolver): FsPlugin {
   return async files => {
     for (const file of Object.values(files)) {
-      if (file.type !== "text") continue;
-
-      const attrs = [
-        "href", "src", "action", "formaction", "poster", "cite", "data",
-        "manifest", "srcset", "imgsrcset", "ping", "content", "usemap"
-      ].join("|");
-    
-      const regex = new RegExp(`(${attrs})\\s*=\\s*["']([^"']+)["']`, "g");
-      const absMarker = "@/";
-
-      const replaceLink = (link: string) =>{
-        if (link.startsWith(absMarker)) {
-          const target = pathResolver.relativeFromOutput(link.substring(2));
-          const current = FilePath.new(file.path, pathResolver.outputDir);
-          return target.getPath(current.parent).replace(/\\/g, "/");
-        } else {
-          return link;
-        }
-      };
-
-      file.content = file.content.replace(regex, (match, attr: string, value: string) => {
-        if (attr === "srcset" || attr === "imgsrcset") {
-          const replaced = value.split(",")
-            .map(part => part
-              .split(" ")
-              .map(text => text.startsWith(absMarker) ? replaceLink(text) : text)
-              .join(" "))
-            .join(",");
-        
-          return `${attr}="${replaced}"`;
-        }
-        else if (value.startsWith(absMarker)) {
-          return `${attr}="${replaceLink(value)}"`;
-        }
-        return match;
-      });
+      if (file.type === "text") file.content = linkRewrite(file.content, file.path, pathResolver);
     }
   };
 }

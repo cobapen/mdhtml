@@ -1,14 +1,15 @@
 
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import Handlebars from "handlebars";
 import { assertTextFile, FsFile, FsFile_Text } from "../frostsmith.js";
 import { HtmlRenderer } from "../layout.js";
 import { defaultTemplate } from "./presets/default.js";
 import { plainTemplate } from "./presets/plain.js";
 
-export function hbRenderer(defaultLayout: string): HtmlRenderer {
-  const templateProvider = new TemplateProvider();
+export function hbRenderer(defaultLayout: string, layoutDir?: string): HtmlRenderer {
+  const templateProvider = new TemplateProvider(layoutDir);
   return async (file: FsFile) => {
     assertTextFile(file);
     const template = await templateProvider.resolveTemplate(file.meta?.layout ?? defaultLayout);
@@ -92,9 +93,11 @@ class TemplateScanner extends Handlebars.Visitor {
 // ===========================================================================
 
 export class TemplateProvider {
+  private readonly layoutDir: string;
   readonly cache: Record<string, HtmlTemplate>;
 
-  constructor() {
+  constructor(layoutDir?: string) {
+    this.layoutDir = layoutDir ?? process.cwd();
     this.cache = { ...predefinedTemplates };
   }
 
@@ -122,7 +125,7 @@ export class TemplateProvider {
     if (useCache && this.cache[template]) {
       return this.cache[template];
     }
-    const templatePaths = [template];
+    const templatePaths = [resolve(this.layoutDir, template)];
 
     for (const templatePath of templatePaths) {
       if (existsSync(templatePath)) {

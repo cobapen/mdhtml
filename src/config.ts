@@ -1,21 +1,17 @@
 import { readFile } from "node:fs/promises";
 import path, { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { MdHtmlError } from "./mdhtml.js";
-import { DirPath, NPath } from "./pathutil.js";
+import { DirPath, FilePath, NPath } from "./pathutil.js";
 
 type TemplateType = "js" | "hb"; 
 
 export interface TemplateOptions {
-  name: string;
+  directory?: string,
+  file: string;
   type: TemplateType;
   embedmathcss?: boolean
-}
-
-export interface TemplatesOptions {
-  path: string;
-  type: TemplateType;
-  default: string;
 }
 
 export interface MarkdownOptions {
@@ -30,14 +26,14 @@ export interface Metadata {
 export interface CliOptions {
   output?: string
   template?: string
-  templates?: string
+  templateDir?: string
   config?: string
   watch?: boolean,
   quiet?: boolean
   clean?: boolean
   ignore?: string[],
   filter?: string[]
-  math: string|true,
+  math?: string|true,
   mathFontUrl?: string
   stdout?: boolean
 }
@@ -48,7 +44,6 @@ export interface MdHtmlOptions {
   input?: string;
   output?: string
   template?: string | Partial<TemplateOptions>;
-  templates?: string | Partial<TemplatesOptions>;
   clean?: boolean;
   quiet?: boolean;
   watch?: boolean;
@@ -64,7 +59,6 @@ export interface BuildOptions extends MdHtmlOptions {
   input: string;
   output: string
   template?: TemplateOptions;
-  templates?: TemplatesOptions;
   clean: boolean;
   quiet: boolean;
   watch: boolean;
@@ -79,7 +73,6 @@ const confkeys: Record<keyof MdHtmlOptions, string> = {
   input: "input",
   output: "output",
   template: "template",
-  templates: "templates",
   clean: "clean",
   quiet: "quiet",
   watch: "watch",
@@ -146,7 +139,7 @@ function loadUnknownConfig(text: string): JsonObject {
 }
 
 async function loadJsConfig(path: string): Promise<JsonObject> {
-  const module = await import(path) as { default?: JsonObject };
+  const module = await import(pathToFileURL(path).href) as { default?: JsonObject };
   if (module.default === undefined) {
     throw new MdHtmlError(`config file does not have an default export: ${path}`);
   }
@@ -164,13 +157,21 @@ export function mergeCliOptions(current: MdHtmlOptions, input: string|undefined,
   // cli options takes over preference
   for (const key of Object.keys(cli) as Array<keyof typeof cli>) {
     if (key === "output")         conf.output    = cli.output;
-    else if (key === "template")  conf.template  = cli.template;
-    else if (key === "templates") conf.templates = cli.templates;
     else if (key === "watch")     conf.watch     = cli.watch;
     else if (key === "quiet")     conf.quiet     = cli.quiet;
     else if (key === "clean")     conf.clean     = cli.clean;
     else if (key === "ignore")    conf.ignore    = cli.ignore;
     else if (key === "filter")    conf.filter    = cli.filter;
+    else if (key === "template") {
+      conf.template = (typeof conf.template === "string")
+        ? { file: cli.template }
+        : { ...conf.template, file: cli.template };
+    }
+    else if (key === "templateDir") {
+      conf.template = (typeof conf.template === "string")
+        ? { directory: cli.templateDir, file: conf.template }
+        : { ...conf.template, directory: cli.templateDir };
+    }
     else if (key === "math") {
       conf.markdown ??= {};
       conf.markdown.mathcss = withOptionalValue(cli.math, defaultMathcss);
@@ -197,7 +198,6 @@ export function mergeCliOptions(current: MdHtmlOptions, input: string|undefined,
 export function checkUserOptions(options: MdHtmlOptions): void {
   // these functions only work on strings. (value === undefined) always return false.
   const isValidStr = (value?: unknown): value is string => typeof value === "string" && value.trim().length > 0;
-  const isEmptyStr = (value?: unknown): value is ""     => typeof value === "string" && value.trim().length === 0;
 
   if (!options.input) {
     throw new Error("<input> is not specified");
@@ -215,7 +215,11 @@ export function checkUserOptions(options: MdHtmlOptions): void {
     }
   }
 
-  if (NPath.open(options.input).kind === "dir") {
+  const input = NPath.open(options.input);
+  if (options.clean && input.kind !== "dir") {
+    throw new MdHtmlError("input must be a directory to use --clean");
+  }
+  if (input.kind === "dir") {
     if (resolve(options.input) === resolve(options.output)) {
       throw new MdHtmlError("input and output dir is same");
     }
@@ -227,22 +231,26 @@ export function checkUserOptions(options: MdHtmlOptions): void {
     if (inDir.contains(outDir)) {
       throw new MdHtmlError("input dir contains output");
     }
-    if (options.clean === true && outDir.contains(inDir)) {
-      throw new MdHtmlError("cannot use --clean when output contains input");
-    }
-    if (options.clean && outDir.contains(DirPath.cwd())) {
-      throw new Error("cannot use --clean when output contains current directory");
+    if (options.clean) {
+      if (outDir.contains(DirPath.cwd())) {
+        throw new MdHtmlError("cannot use --clean when output contains current directory");
+      }
+      if (outDir.contains(inDir)) {
+        throw new MdHtmlError("cannot use --clean when output contains input");
+      }
+
+      const template = typeof options.template === "string" ? { file: options.template } : options.template;
+      const file = template?.file;
+      if ((template?.type ?? defaultOptions.template.type) === "hb" && file?.trim()) {
+        const templatePath = FilePath.new(resolve(template?.directory ?? process.cwd(), file));
+        if (outDir.contains(templatePath)) {
+          throw new MdHtmlError("cannot clean output containing the template");
+        }
+      }
     }
     // if (options.stdout === true) {
     //   throw new MdHtmlError("--stdout cannot be used when input is directory");
     // }
-  }
-
-  if (isEmptyStr(options.template) || isEmptyStr(options.templates)) {
-    throw new MdHtmlError("template name cannot be empty");
-  }
-  else if (options.template !== undefined && options.templates !== undefined) {
-    throw new MdHtmlError("template and templates cannot be specified at same time");
   }
 }
 
@@ -268,21 +276,10 @@ export function formatUserOptions(options: MdHtmlOptions): BuildOptions {
     }
   }
 
-  if (opt.template === undefined && opt.templates === undefined) {
-    opt.template = defaultOptions.template;
-  }
-  if (typeof opt.template === "string") {
-    opt.template = {
-      ...defaultOptions.template,
-      name: opt.template,
-    } satisfies TemplateOptions;
-  }
-  if (typeof opt.templates === "string") {
-    opt.templates = {
-      ...defaultOptions.templates,
-      path: opt.templates,
-    } satisfies TemplatesOptions;
-  }
+  const template = {
+    ...defaultOptions.template,
+    ...(typeof opt.template === "string" ? { file: opt.template } : opt.template),
+  };
   if (typeof opt.filter === "string") {
     opt.filter = [opt.filter];
   }
@@ -293,8 +290,7 @@ export function formatUserOptions(options: MdHtmlOptions): BuildOptions {
   return {
     input: opt.input,
     output: opt.output,
-    template: opt.template as TemplateOptions | undefined,
-    templates: opt.templates as TemplatesOptions | undefined, 
+    template,
     clean: opt.clean ?? defaultOptions.clean,
     quiet: opt.quiet ?? defaultOptions.quiet,
     watch: opt.watch ?? defaultOptions.watch,
@@ -308,20 +304,15 @@ export function formatUserOptions(options: MdHtmlOptions): BuildOptions {
 
 const defaultOptions = {
   template: {
-    name: "default",
+    file: "default",
     type: "hb",
     embedmathcss: false,
-  },
-  templates: {
-    path: "template",
-    type: "hb",
-    default: "index.html",
   },
   clean: false,
   quiet: false,
   watch: false,
   concurrent: true,
-  filter: ["*"],
+  filter: [],
   ignore: [],
   meta: {},
   markdown: {},

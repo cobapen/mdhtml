@@ -1,15 +1,15 @@
-/** DeepMerge | Yamavol | v0.2.0 | 2026-03-06 */
+/** DeepMerge | Yamavol | v0.3.0 | 2026-12-04 */
 type Primitive = string | number | boolean | symbol | bigint | null | undefined;
 
-export type DeepPartial<T> = {
-  [P in keyof T]?: T[P] extends Array<infer U>
-    ? Array<DeepPartial<U>>
-    : T[P] extends object
-      ? T[P] extends Function
-        ? T[P]
-        : DeepPartial<T[P]>
-      : T[P]
-};
+export type DeepPartial<T> = 
+  T extends Array<infer X>
+    ? Array<DeepPartial<X>>
+    : T extends Function
+      ? T
+      : T extends object
+        ? { [K in keyof T]?: DeepPartial<T[K]> }
+        : T;
+
 
 type BuiltinObject =
   | Date
@@ -44,54 +44,74 @@ type IsPlainObject<T> = T extends object
         : true
   : false;
 
-type NonUndefined<T> = Exclude<T, undefined>;
+type RequiredKeys<T extends object> = {
+  [K in keyof T]-?: {} extends Pick<T, K> ? never : K;
+}[keyof T];
 
-type DeepMergeProp<TValue, UValue> =
-  [NonUndefined<UValue>] extends [never]
-    ? TValue
-    : IsPlainObject<TValue> extends true
-      ? IsPlainObject<NonUndefined<UValue>> extends true
-        ? DeepMerged<TValue, NonUndefined<UValue>>
-        : NonUndefined<UValue>
-      : NonUndefined<UValue>;
+type DefinedKeys<T extends object> = {
+  [K in RequiredKeys<T>]: undefined extends T[K] ? never : K;
+}[RequiredKeys<T>];
 
-type DeepMergedObject<T extends object, U extends object> = {
-  [K in keyof T | keyof U]:
+type MergedValue<T extends object, U extends object, K, O extends MergeOptions> =
   K extends keyof U
-    ? K extends keyof T
-      ? DeepMergeProp<T[K], U[K]>
-      : U[K]
+    ? DeepMerged<K extends keyof T ? T[K] : undefined, U[K], O>
     : K extends keyof T
       ? T[K]
       : never;
+
+type ReservedKey = "__proto__" | "constructor" | "prototype";
+
+type DeepMergedObject<T extends object, U extends object, O extends MergeOptions> = {
+  [K in Exclude<RequiredKeys<T> | DefinedKeys<U>, ReservedKey>]: MergedValue<T, U, K, O>;
+} & {
+  [K in Exclude<keyof T | keyof U, RequiredKeys<T> | DefinedKeys<U> | ReservedKey>]?: MergedValue<T, U, K, O>;
 };
 
-type DeepMerged<T, U> =
-  [U] extends [undefined]
+type Strategy<O, K extends PropertyKey, Default> = O extends unknown
+  ? K extends keyof O
+    ? Exclude<O[K], undefined> | (undefined extends O[K] ? Default : never)
+    : Default
+  : never;
+
+type ArrayResult<T, U, Item, O extends MergeOptions, Mode> =
+  Mode extends "atomic" ? U
+    : T extends ReadonlyArray<infer TargetItem>
+      ? Mode extends "replace" ? Array<DeepMerged<undefined, Item, O>>
+        : Mode extends "deepmerge" ? Array<
+          DeepMerged<undefined, TargetItem | Item, O> | DeepMerged<DeepMerged<undefined, TargetItem, O>, Item, O>
+        >
+          : Array<DeepMerged<undefined, TargetItem | Item, O>>
+      : Array<DeepMerged<undefined, Item, O>>;
+
+type MapResult<T, U, Key, Value, O extends MergeOptions, Mode> =
+  Mode extends "atomic" ? U
+    : T extends Map<infer TargetKey, infer TargetValue>
+      ? Map<Key | TargetKey, TargetValue | DeepMerged<undefined, Exclude<Value, undefined>, O> |
+        (Mode extends "deepmerge" ? DeepMerged<TargetValue, Exclude<Value, undefined>, O> : never)>
+      : Map<Key, DeepMerged<undefined, Exclude<Value, undefined>, O>>;
+
+type SetResult<T, U, Item, Mode> = Mode extends "atomic" ? U
+  : T extends Set<infer TargetItem> ? Set<TargetItem | Item> : Set<Item>;
+
+type DeepMerged<T, U, O extends MergeOptions> =
+  U extends undefined
     ? T
-    : U extends Primitive
-      ? U
-      : U extends Function
-        ? U
-        : U extends BuiltinObject
-          ? U
-          : U extends ReadonlyArray<infer UItem>
-            ? T extends ReadonlyArray<infer TItem>
-              ? Array<DeepMerged<TItem, UItem>>
-              : Array<DeepMerged<unknown, UItem>>
-            : U extends Map<infer UKey, infer UValue>
-              ? T extends Map<infer TKey, infer TValue>
-                ? Map<UKey | TKey, DeepMerged<TValue, UValue>>
-                : Map<UKey, UValue>
-              : U extends Set<infer UItem>
-                ? T extends Set<infer TItem>
-                  ? Set<UItem | TItem>
-                  : Set<UItem>
-                : IsPlainObject<U> extends true
-                  ? IsPlainObject<T> extends true
-                    ? DeepMergedObject<T & object, U & object>
-                    : U
-                  : U;
+    : U extends ReadonlyArray<infer Item>
+      ? ArrayResult<T, U, Item, O, Strategy<O, "array", "replace">>
+      : U extends Map<infer Key, infer Value>
+        ? MapResult<T, U, Key, Value, O, Strategy<O, "map", "atomic">>
+        : U extends Set<infer Item>
+          ? SetResult<T, U, Item, Strategy<O, "set", "atomic">>
+          : U extends object
+            ? IsPlainObject<U> extends true
+              ? T extends object
+                ? IsPlainObject<T> extends true ? DeepMergedObject<T, U, O> : DeepMergedObject<{}, U, O>
+                : DeepMergedObject<{}, U, O>
+              : U
+            : U;
+
+type MergeResult<T, U, O extends MergeOptions> =
+  U extends undefined ? DeepMerged<undefined, T, O> : DeepMerged<T, U, O>;
 
 
 export function isPrimitive(value: unknown): value is Primitive {
@@ -139,13 +159,13 @@ export type SetMergeStrategy =
   | "merge";      // Merge two sets
 
 export interface MergeOptions {
-  /** Strategy when merging array into array. Defaults to "merge". */
+  /** Strategy when merging array into array. Defaults to "replace". */
   array?: ArrayMergeStrategy;
 
-  /** Strategy when merging Map into Map. Defaults to "replace". */
+  /** Strategy when merging Map into Map. Defaults to "atomic". */
   map?: MapMergeStrategy;
 
-  /** Strategy when merging Set into Set. Defaults to "replace". */
+  /** Strategy when merging Set into Set. Defaults to "atomic". */
   set?: SetMergeStrategy;
 }
 
@@ -166,23 +186,34 @@ export interface MergeOptions {
  * @param options merge options
  * @returns merged object (target + source)
  */
-export function merge<T, U>(target: Partial<T>, source?: Partial<U>, options?: MergeOptions): DeepMerged<T, U> {
+export function merge<T>(target: T): DeepMerged<undefined, T, {}>;
+export function merge<T, U>(target: T, source: U, options?: undefined): MergeResult<T, U, {}>;
+export function merge<T, U, O extends MergeOptions | undefined>(target: T, source: U, options: O):
+O extends MergeOptions ? MergeResult<T, U, O> : MergeResult<T, U, {}>;
+export function merge(target: unknown, source?: unknown, options?: MergeOptions): unknown {
   const seen = new WeakMap<object, any>();
   const arrayStrategy: ArrayMergeStrategy = options?.array ?? "replace";
   const mapStrategy: MapMergeStrategy = options?.map ?? "atomic";
   const setStrategy: SetMergeStrategy = options?.set ?? "atomic";
 
   function _merge(target: any, source: any): any {
-    if (isPrimitive(source) || isFunction(source)) {
+    if (!isObject(source)) { // primive or function
       return source;
-    }
-    else if (!isObject(source)) {
-      throw new Error("never");
     }
     else if (seen.has(source)) {
       return seen.get(source);
     }
-    else if (Array.isArray(source)) {
+    else {
+      try {
+        return _mergeobject(target, source);
+      } finally {
+        seen.delete(source);
+      }
+    }
+  }
+
+  function _mergeobject(target: any, source: object): any {
+    if (Array.isArray(source)) {
       const srcArray = source as any[];
       const dstArray = Array.isArray(target) ? target as any[] : [];
 
@@ -262,20 +293,19 @@ export function merge<T, U>(target: Partial<T>, source?: Partial<U>, options?: M
 
       const result = Object.create(resultProto);
       if (targetIsPlain) {
-        Object.assign(result, target);
+        for (const key of dataKeys(target)) {
+          defineData(result, key, Reflect.get(target, key));
+        }
       }
 
       seen.set(source, result);
   
-      for (const key of Object.keys(source)) {
-        // Skip dangerous keys
-        if (key === "__proto__" || key === "constructor" || key === "prototype") {
-          continue;
-        }
-        const value = source[key];
-        const merged = _merge(result[key], value);
+      for (const key of dataKeys(source)) {
+        const left = Object.hasOwn(result, key) ? result[key] : undefined;
+        const right = Reflect.get(source, key);
+        const merged = _merge(left, right);
         if (merged !== undefined) {
-          result[key] = merged;
+          defineData(result, key, merged);
         }
       }
       return result;
@@ -386,9 +416,7 @@ export function merge<T, U>(target: Partial<T>, source?: Partial<U>, options?: M
     merged = _merge(undefined, target);
   }
 
-  return merged === undefined
-    ? target as DeepMerged<T, U>
-    : merged as DeepMerged<T, U>;
+  return merged === undefined ? target : merged;
 }
 
 
@@ -421,11 +449,9 @@ export function clone<T>(source: T, options?: CloneOptions): T {
   const cloneBuffer = options?.buffer ?? true;
 
   function _clone(source: unknown): unknown { 
-    if (isPrimitive(source) || isFunction(source)) {
+    
+    if (!isObject(source)) {
       return source;
-    }
-    else if (!isObject(source)) {
-      throw new Error("never");
     }
     else if (seen.has(source)) {
       return seen.get(source);
@@ -442,15 +468,11 @@ export function clone<T>(source: T, options?: CloneOptions): T {
       const proto = Object.getPrototypeOf(source);
       const result = Object.create(proto);
       seen.set(source, result);
-      for (const key of Object.keys(source)) {
-        // Skip dangerous keys
-        if (key === "__proto__" || key === "constructor" || key === "prototype") {
-          continue;
-        }
-        const value = source[key];
-        const cloned = _clone(value);
+      for (const key of dataKeys(source)) {
+        const cloned = _clone(Reflect.get(source, key));
         if (cloned !== undefined) {
           result[key] = cloned;
+          defineData(result, key, cloned);
         }
       }
       return result;
@@ -509,4 +531,23 @@ export function clone<T>(source: T, options?: CloneOptions): T {
   }
 
   return _clone(source) as T;
+}
+
+function dataKeys(input: object): (string | symbol)[] {
+  return Reflect.ownKeys(input).filter(key => {
+    // skip dangerous keys
+    if (key === "__proto__" || key === "constructor" || key === "prototype")
+      return false;
+    else
+      return Object.prototype.propertyIsEnumerable.call(input, key);
+  });
+}
+
+function defineData(result: object, key: string|symbol, value: unknown): void {
+  Object.defineProperty(result, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true
+  });
 }

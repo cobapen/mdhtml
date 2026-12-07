@@ -121,17 +121,16 @@ export class Frostsmith {
   }
 
   async build(cache: FsCache): Promise<void|FSWatcher> {
-    const files = await this.openFiles(this.srcDir);
     
     const t1 = performance.now();
+    const files = await this.openFiles(this.srcDir);
     await this.transform(files, cache);
     const t2 = performance.now();
     
     // Report build result
     cache._buildReport = {
       numFiles: Object.keys(files).length,
-      t1,
-      t2,
+      t1, t2,
       duration: t2 - t1,
     };
   }
@@ -159,15 +158,21 @@ export class Frostsmith {
     return watcher;
   }
 
-  private async transform(files: FsFiles, cache: FsCache): Promise<void> {
+  async transform(files: FsFiles, cache: FsCache): Promise<void> {
     for (const plugin of this._plugins) {
       await plugin(files, cache);
     }
   }
 
+  /**
+   * open source files. 
+   * 
+   * @note if src was a file, it will be relative from its parent. Adjust for other plugins.
+   */
   private async openFiles(src: string): Promise<FsFiles> {
 
     const stat = await lstat(src);
+    let srcDir = this.srcDir;
     let list: string[] = [];
     if (stat.isDirectory()) {
       const files = await readdir(src, { recursive: true, withFileTypes: true });
@@ -176,6 +181,7 @@ export class Frostsmith {
         .map(file => join(file.parentPath, file.name));
     }
     else {
+      srcDir = path.dirname(src);
       list = [resolve(src)];
     }
 
@@ -183,7 +189,7 @@ export class Frostsmith {
     const files: FsFiles = {};
     const cache = {};
     for (const entry of list) {
-      const relPath = norm(relative(this.srcDir, entry));
+      let relPath = norm(relative(srcDir, entry));
 
       if (this.option.filter(relPath)) {
         files[relPath] = {
@@ -205,6 +211,7 @@ function norm(npath: string): string {
 export namespace plugins {
 
   export function loadTextPlugin(srcDir: string, exts: string[]): FsPlugin {
+
     return async function (files) {
       const asyncRead = async (file: FsFile) => {
         if (FilePath.isExtIn(file.path, exts)) {
@@ -228,6 +235,14 @@ export namespace plugins {
     quiet?: boolean,
   }
 
+  /**
+   * write FsFiles to the directory.
+   * 
+   * @param srcDir       source directory. If this is file, parent directory
+   * @param dstDir 
+   * @param options 
+   * @returns 
+   */
   export function writePlugin(
     srcDir: string, 
     dstDir: string, 
@@ -255,7 +270,6 @@ export namespace plugins {
         await writeFile(dstPath, text, "utf-8");
         print("wrote:", file.path);
       }
-      
     };
 
     return async function (files) {

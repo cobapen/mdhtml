@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
 import { vol } from "memfs";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { HtmlTemplate, TemplateProvider } from "../src/template.js";
+import { HtmlTemplate, TemplateProvider } from "../src/template/hb-layout.js";
 
 vi.mock("node:fs", () => vi.importActual("./_mocks/fs.cjs"));
 vi.mock("node:fs/promises", () => vi.importActual("./_mocks/fs/promises.cjs"));
@@ -16,6 +16,8 @@ describe("HtmlTemplate", () => {
 });
 
 describe("TemplateProvider", { concurrent: false }, () => {
+
+  afterEach(() => vi.restoreAllMocks());
 
   beforeEach(async () => {
     vol.reset();
@@ -59,7 +61,7 @@ describe("TemplateProvider", { concurrent: false }, () => {
 
     const first = await provider.resolveTemplate("tmpl/b.html");
     await fs.writeFile("tmpl/b.html", "B2: {{{content}}}");
-    const second = await provider.resolveTemplate("tmpl/b.html", { useCache: false });
+    const second = await provider.resolveTemplate("tmpl/b.html", false);
 
     expect(first.content).toBe("B: {{{content}}}");
     expect(second.content).toBe("B2: {{{content}}}");

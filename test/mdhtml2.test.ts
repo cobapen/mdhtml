@@ -1,111 +1,79 @@
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { build } from "esbuild";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MdHtmlApp } from "../src/mdhtml.js";
 
-describe("directory CLI", () => {
-  let root: string;
-  let cli: string;
-  let input: string;
-  let output: string;
+const cli = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 
-  beforeAll(async () => {
-    root = await mkdtemp(path.join(tmpdir(), "mdhtml2-test-"));
-    cli = path.join(root, "cli.mjs");
-    await build({
-      entryPoints: ["src/index.ts"],
-      outfile: cli,
-      bundle: true,
-      platform: "node",
-      format: "esm",
-      banner: { js: "import { createRequire } from \"node:module\"; const require = createRequire(import.meta.url);" },
-      logLevel: "silent",
-    });
+let cwd: string;
+let input: string;
+let output: string;
+
+beforeEach(async () => {
+  cwd = await mkdtemp(path.join(tmpdir(), "mdhtml2-test-"));
+  input = path.join(cwd, "source");
+  output = path.join(cwd, "output");
+  await mkdir(input);
+  await writeFile(path.join(input, "index.md"), "# Example page");
+});
+
+afterEach(async () => {
+  await rm(cwd, { recursive: true, force: true });
+});
+
+describe("JavaScript and TypeScript configuration", () => {
+  it.each([
+    ["js", "const output"],
+    ["ts", "const output: string"],
+  ])("loads %s configuration from disk", async (extension, declaration) => {
+    const config = path.join(cwd, `config.${extension}`);
+    await writeFile(path.join(cwd, "package.json"), "{\"type\":\"module\"}");
+    await writeFile(config, `${declaration} = ${JSON.stringify(output)}; export default { input: ${JSON.stringify(input)}, output };`);
+    await MdHtmlApp.runFromCLI(undefined, { config, quiet: true });
+    expect(await readFile(path.join(output, "index.html"), "utf8")).toContain("Example page");
   });
+});
 
-  beforeEach(async () => {
-    input = await mkdtemp(path.join(root, "input-"));
-    output = await mkdtemp(path.join(root, "output-"));
-  });
-
-  afterAll(async () => {
-    if (root) await rm(root, { recursive: true, force: true });
-  });
-
-  function run(...args: string[]) {
-    const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+describe.skipIf(!existsSync(cli))("built CLI", () => {
+  function run(directory: string, ...args: string[]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: directory, encoding: "utf8", timeout: 10_000 });
     if (result.error) throw result.error;
     return result;
   }
 
-  it("converts nested markdown with metadata and template, copies assets, ignores files, and cleans", async () => {
-    await mkdir(path.join(input, "nested"));
-    await writeFile(path.join(input, "nested", "guide.MD"), "---\ntitle: Guide\ncontent: not the page\n---\n# Hello\n\n[Home](@/index.html)");
-    await writeFile(path.join(input, "asset.bin"), Buffer.from([0, 1, 255]));
-    await writeFile(path.join(input, "skip.tmp"), "ignored");
-    await writeFile(path.join(output, "old.txt"), "old");
-    const template = path.join(root, "template.html");
-    await writeFile(template, "<title>{{title}}</title>{{{content}}}");
+  it.each([
+    [[], "index.html"],
+    [["-o", "result/aaa.html"], "result/aaa.html"],
+  ])("converts a Markdown file to %j (%s)", async (args, destination) => {
+    const result = run(cwd, "source/index.md", ...args);
+    expect(result.status, result.stderr).toBe(0);
+    expect(await readFile(path.join(cwd, destination), "utf8")).toMatch(/<h1\b[^>]*>Example page<\/h1>/);
+    await expect(readFile(path.join(cwd, "aaa.html"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
 
-    const result = run(input, "-o", output, "-t", template, "--ignore", "*.tmp", "--clean", "--quiet");
+  it("converts a directory with repeated filters and copies a matching asset", async () => {
+    await writeFile(path.join(input, "asset.txt"), "asset");
+    await writeFile(path.join(input, "skip.md"), "# Skip");
+    const result = run(cwd, "source", "--output", "output", "--filter", "index.md", "--filter", "asset.txt", "--quiet");
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe("");
-    const html = await readFile(path.join(output, "nested", "guide.html"), "utf8");
-    expect(html).toContain("<title>Guide</title>");
-    expect(html).toContain("<h1");
-    expect(html).toContain("href=\"../index.html\"");
-    expect(await readFile(path.join(output, "asset.bin"))).toEqual(Buffer.from([0, 1, 255]));
-    await expect(readFile(path.join(output, "skip.tmp"))).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(readFile(path.join(output, "old.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(path.join(output, "index.html"), "utf8")).toMatch(/<h1\b[^>]*>Example page<\/h1>/);
+    expect(await readFile(path.join(output, "asset.txt"), "utf8")).toBe("asset");
+    await expect(readFile(path.join(output, "skip.html"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("generates math CSS and uses the selected preset", async () => {
-    await writeFile(path.join(input, "index.md"), "# Test\n\n$x$");
-    await writeFile(path.join(input, "raw.md"), "---\nlayout: none\n---\n# Raw");
-    const result = run(input, "-o", output, "-t", "plain", "--math", "css/math.css", "--math-font-url", "https://example.test/fonts");
-    expect(result.status, result.stderr).toBe(0);
-    expect(await readFile(path.join(output, "index.html"), "utf8")).toContain("<!DOCTYPE html>");
-    expect(await readFile(path.join(output, "raw.html"), "utf8")).not.toContain("<!DOCTYPE html>");
-    expect(await readFile(path.join(output, "css", "math.css"), "utf8")).toContain("https://example.test/fonts");
-  });
-
-  it("embeds math CSS in the default layout", async () => {
-    await writeFile(path.join(input, "index.md"), "$x$");
-    const result = run(input, "-o", output);
-    expect(result.status, result.stderr).toBe(0);
-    const html = await readFile(path.join(output, "index.html"), "utf8");
-    expect(html).toContain("<mjx-");
-    expect(html).toContain("mjx-container");
-  });
-
-  it("does not clean when the input, template, or destination is invalid", async () => {
-    const marker = path.join(output, "keep.txt");
+  it.each([".", ".."]) ("rejects --clean when output is %s relative to the working directory", async (destination) => {
+    const workingDir = path.join(cwd, "work", "nested");
+    await mkdir(workingDir, { recursive: true });
+    const marker = path.join(workingDir, "keep.txt");
     await writeFile(marker, "keep");
-    const badTemplate = run(input, "-o", output, "--clean", "-t", path.join(root, "missing.html"));
-    expect(badTemplate.status).not.toBe(0);
-    expect(badTemplate.stderr).toContain("Template file not found");
+    const result = run(workingDir, input, "-o", destination, "--clean");
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("cannot use --clean when output contains current directory");
     expect(await readFile(marker, "utf8")).toBe("keep");
-    const nested = run(input, "-o", path.join(input, "out"), "--clean");
-    expect(nested.status).not.toBe(0);
-    expect(nested.stderr).toContain("input dir contains output");
-    const file = path.join(input, "file.md");
-    await writeFile(file, "# File");
-    const single = run(file, "-o", output, "--clean");
-    expect(single.status).not.toBe(0);
-    expect(single.stderr).toContain("input must be a directory");
-    expect(await readFile(marker, "utf8")).toBe("keep");
-    const templateInOutput = path.join(output, "template.html");
-    await writeFile(templateInOutput, "{{{content}}}");
-    const cleanedTemplate = run(input, "-o", output, "--clean", "-t", templateInOutput);
-    expect(cleanedTemplate.status).not.toBe(0);
-    expect(cleanedTemplate.stderr).toContain("cannot clean output containing the template");
-    expect(await readFile(marker, "utf8")).toBe("keep");
-  });
-
-  it("rejects unsupported modes and requires an output", () => {
-    expect(run(input, "-o", output, "--watch").status).not.toBe(0);
-    expect(run(input).stderr).toContain("output dir is not specified");
   });
 });

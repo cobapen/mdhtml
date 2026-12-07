@@ -12,6 +12,7 @@ import { jsRenderer } from "./template/js-layout.js";
 declare module "./frontmatter.js" {
   interface FileMetadata { 
     layout?: string
+    template?: string
   }
 }
 
@@ -40,10 +41,14 @@ async function applyPlugin(file: FsFile, cache: FsCache, option: Options, render
   if (!FilePath.isExt(file.path, ".html"))
     throw new Error("layout can be only applied to html files");
 
-  const layout = file.meta?.layout ?? option.default; 
+  const meta = { ...cache.globalMeta, ...file.meta };
+  const layout = [file.meta?.layout, file.meta?.template, option.default]
+    .find(value => typeof value === "string");
 
-  if (layout !== HTML_NO_LAYOUT) {
-    const context = Object.assign({}, file.meta, file, { cache });
+  if ((layout ?? option.default) !== HTML_NO_LAYOUT) {
+    if (layout !== undefined) meta.layout = layout;
+    else delete meta.layout;
+    const context = { ...meta, ...file, meta, cache };
     const html = await renderer(context);
     file.content = formatHTML(html);
   }
@@ -66,7 +71,7 @@ export function plugin(opts?: Options): FsPlugin {
 
   const renderer = option.renderer === "js"
     ? jsRenderer(option.layoutDir, option.default)
-    : hbRenderer(option.default);
+    : hbRenderer(option.default, option.layoutDir);
 
   return async (files, cache) => {
     const promises = Object.values(files)
